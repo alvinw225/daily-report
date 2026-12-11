@@ -19,6 +19,7 @@
   .stepper{display:flex;align-items:center;gap:10px}
   .stepper button{width:38px;height:38px;border-radius:50%;border:1px solid #1a525f;background:#fff;color:#1a525f;font-size:20px;line-height:1}
   .stepper .val{min-width:28px;text-align:center;font-size:17px;font-weight:600}
+  .stepper .val.hot{color:#e67e22;font-weight:800}
   .leave{display:flex;align-items:center;gap:8px;font-size:15px}
   .leave input{width:20px;height:20px}
   #submit{position:fixed;left:14px;right:14px;bottom:16px;max-width:492px;margin:0 auto;padding:16px;border:none;border-radius:14px;background:#06c755;color:#fff;font-size:17px;font-weight:700}
@@ -43,6 +44,7 @@
     <label>姓名<select id="name"></select></label>
     <div style="height:10px"></div>
     <label>回報日期<input type="date" id="date"></label>
+    <div id="mondayHint" class="hint" style="display:none;color:#b7791f;font-weight:600">📅 今天是週一，回報包含六日經營，請把六日的活動量一起算進來。</div>
     <div style="height:12px"></div>
     <label class="leave"><input type="checkbox" id="leave">今日休假</label>
   </div>
@@ -77,10 +79,13 @@ fetch(GAS_URL + '?action=roster').then(function(r){ return r.json(); }).then(fun
   var cur = nameSel.value;
   nameSel.innerHTML = '';
   roster.forEach(function(n){ var o=document.createElement('option'); o.value=n; o.textContent=n; nameSel.appendChild(o); });
-  if (roster.indexOf(cur)>=0) nameSel.value = cur;
+  try { var saved2 = localStorage.getItem('reporterName'); if (saved2 && roster.indexOf(saved2)>=0) { nameSel.value = saved2; } else if (roster.indexOf(cur)>=0) { nameSel.value = cur; } } catch(e){}
 }).catch(function(){});
 var today = new Date(new Date().toLocaleString('en-US',{timeZone:'Asia/Taipei'}));
 document.getElementById('date').value = today.getFullYear()+'-'+String(today.getMonth()+1).padStart(2,'0')+'-'+String(today.getDate()).padStart(2,'0');
+function updateMondayHint(){ var d = document.getElementById('date').value; var show = false; if (d) { show = new Date(d+'T12:00:00').getDay()===1; } document.getElementById('mondayHint').style.display = show ? 'block' : 'none'; }
+updateMondayHint();
+document.getElementById('date').addEventListener('change', updateMondayHint);
 
 var groupsEl = document.getElementById('groups');
 GROUPS.forEach(function(g){
@@ -97,7 +102,8 @@ groupsEl.addEventListener('click', function(e){
   var b = e.target.closest('button'); if(!b) return;
   var f = b.dataset.f, d = parseInt(b.dataset.d,10);
   values[f] = Math.max(0, Math.min(99, values[f]+d));
-  document.getElementById('v-'+f).textContent = values[f];
+  var valEl = document.getElementById('v-'+f); valEl.textContent = values[f];
+  if (values[f] >= 5) { valEl.classList.add('hot'); } else { valEl.classList.remove('hot'); }
 });
 
 var liffReady = false;
@@ -107,6 +113,19 @@ if (window.liff && LIFF_ID.indexOf('REPLACE') < 0) {
 
 document.getElementById('submit').addEventListener('click', function(){
   var btn = this; btn.disabled = true; btn.textContent = '送出中…';
+  // 防呆檢查：單項 >=10 或當日總量 >=40 就先確認，避免多按一個零汙染統計。
+  // 依據 12/04–12/10 週報：67 筆回報、活動量合計 702，平均每筆約 10.5；
+  // 單週親訪最高 22（5 天），單日親訪達 10 或總量達 40 已遠高於常態。
+  // 休假回報跳過檢查；按「取消」可回去修正，按「確定」照常送出。
+  if (!document.getElementById('leave').checked) {
+    var total = 0, maxField = '', maxVal = 0;
+    ORDER.forEach(function(f){ total += values[f]; if (values[f] > maxVal) { maxVal = values[f]; maxField = f; } });
+    if (maxVal >= 10 || total >= 40) {
+      var warn = '請再確認一下數字：\n' + maxField + '：' + maxVal + '　當日總量：' + total
+        + '\n數字正確請按「確定」送出，多按了請按「取消」回去修正。';
+      if (!confirm(warn)) { btn.disabled = false; btn.textContent = '送出回報'; return; }
+    }
+  }
   var name = nameSel.value;
   try { localStorage.setItem('reporterName', name); } catch(e){}
   var data = { name:name, date:document.getElementById('date').value,
@@ -123,7 +142,8 @@ document.getElementById('submit').addEventListener('click', function(){
       : '✅ '+name+(res.updated?' 已更新':' 已完成')+dayLabel+'回報'+badge+'｜'+dayLabel+'第 '+res.count+'/'+res.total+' 位';
     var MSG_ORDER = ['主管陪同','新契約','親訪','通訊軟體訪量','電話訪量','講解建議書','保險架構','蒐集保單','講解保校','信用卡','國證開戶','易call保','FitBack','車預單','產險','保全','增員'];
     var lines = [];
-    if (!data.leave) MSG_ORDER.forEach(function(f){ lines.push(f+'：'+values[f]); });
+    function padLabel(f){ var w=0; for(var i=0;i<f.length;i++){ w += f.charCodeAt(i)>255 ? 2 : 1; } while(w+2<=12){ f += '\u3000'; w += 2; } if(w<12){ f += ' '; } return f; }
+    if (!data.leave) MSG_ORDER.forEach(function(f){ lines.push(padLabel(f)+'：'+values[f]); });
     lines.push('其他補充：'+(data.note||''));
     var text = head + '\n' + lines.join('\n')
              + '\n👉 還沒回報的點這裡：https://liff.line.me/' + LIFF_ID;
