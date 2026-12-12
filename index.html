@@ -84,7 +84,10 @@ fetch(GAS_URL + '?action=roster').then(function(r){ return r.json(); }).then(fun
   try { var saved2 = localStorage.getItem('reporterName'); if (saved2 && roster.indexOf(saved2)>=0) { nameSel.value = saved2; } else if (roster.indexOf(cur)>=0) { nameSel.value = cur; } } catch(e){}
 }).catch(function(){});
 var today = new Date(new Date().toLocaleString('en-US',{timeZone:'Asia/Taipei'}));
-document.getElementById('date').value = today.getFullYear()+'-'+String(today.getMonth()+1).padStart(2,'0')+'-'+String(today.getDate()).padStart(2,'0');
+// 凌晨 00:00–01:59 送出幾乎都是補前一天的回報，預設日期改為昨天，避免跨夜後計數歸零；02:00 起換成當天。
+var reportDate = new Date(today);
+if (today.getHours() < 2) { reportDate.setDate(reportDate.getDate() - 1); }
+document.getElementById('date').value = reportDate.getFullYear()+'-'+String(reportDate.getMonth()+1).padStart(2,'0')+'-'+String(reportDate.getDate()).padStart(2,'0');
 function updateMondayHint(){ var d = document.getElementById('date').value; var show = false; if (d) { show = new Date(d+'T12:00:00').getDay()===1; } document.getElementById('mondayHint').style.display = show ? 'block' : 'none'; }
 updateMondayHint();
 document.getElementById('date').addEventListener('change', updateMondayHint);
@@ -100,13 +103,41 @@ GROUPS.forEach(function(g){
   });
   groupsEl.appendChild(card);
 });
+function renderVal(f){ var valEl = document.getElementById('v-'+f); valEl.textContent = values[f]; if (values[f] >= 5) { valEl.classList.add('hot'); } else { valEl.classList.remove('hot'); } }
+function saveDraft(){ try { localStorage.setItem('reportDraft', JSON.stringify({ date: document.getElementById('date').value, values: values, note: document.getElementById('note').value, leave: document.getElementById('leave').checked })); } catch(e){} }
+function stepVal(f, d){ values[f] = Math.max(0, Math.min(99, values[f]+d)); renderVal(f); saveDraft(); }
+// 還原未送出的草稿（只還原同一天的，避免把昨天的數字帶進今天）
+try {
+  var draft = JSON.parse(localStorage.getItem('reportDraft') || 'null');
+  if (draft && draft.date === document.getElementById('date').value) {
+    ORDER.forEach(function(f){ if (typeof draft.values[f] === 'number') { values[f] = draft.values[f]; renderVal(f); } });
+    if (draft.note) document.getElementById('note').value = draft.note;
+    if (draft.leave) document.getElementById('leave').checked = true;
+  }
+} catch(e){}
+document.getElementById('note').addEventListener('input', saveDraft);
+document.getElementById('leave').addEventListener('change', saveDraft);
+var suppressClick = false;
 groupsEl.addEventListener('click', function(e){
+  if (suppressClick) { suppressClick = false; return; }
+  var b = e.target.closest('button'); if(!b) return;
+  stepVal(b.dataset.f, parseInt(b.dataset.d,10));
+});
+// 長按連續加減：按住 0.4 秒後開始連續增減，放開停止
+var pressTimer = null, pressInterval = null;
+groupsEl.addEventListener('pointerdown', function(e){
   var b = e.target.closest('button'); if(!b) return;
   var f = b.dataset.f, d = parseInt(b.dataset.d,10);
-  values[f] = Math.max(0, Math.min(99, values[f]+d));
-  var valEl = document.getElementById('v-'+f); valEl.textContent = values[f];
-  if (values[f] >= 5) { valEl.classList.add('hot'); } else { valEl.classList.remove('hot'); }
+  pressTimer = setTimeout(function(){
+    suppressClick = true;
+    stepVal(f, d);
+    pressInterval = setInterval(function(){ stepVal(f, d); }, 80);
+  }, 400);
 });
+function endPress(){ if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } if (pressInterval) { clearInterval(pressInterval); pressInterval = null; } }
+groupsEl.addEventListener('pointerup', endPress);
+groupsEl.addEventListener('pointercancel', endPress);
+groupsEl.addEventListener('pointerleave', endPress);
 
 var liffReady = false;
 if (window.liff && LIFF_ID.indexOf('REPLACE') < 0) {
@@ -133,8 +164,18 @@ document.getElementById('submit').addEventListener('click', function(){
   var data = { name:name, date:document.getElementById('date').value,
                leave:document.getElementById('leave').checked,
                fields:values, note:document.getElementById('note').value };
+  // 送出前總覽確認
+  var summary;
+  if (data.leave) { summary = name + '｜' + data.date + ' 休假回報'; }
+  else {
+    var parts = [];
+    ORDER.forEach(function(f){ if (values[f] > 0) parts.push(f + '：' + values[f]); });
+    summary = name + '｜' + data.date + '\n' + (parts.length ? parts.join('\n') : '全部項目都是 0');
+    if (data.note) summary += '\n其他補充：' + data.note;
+  }
+  if (!confirm('送出前確認：\n\n' + summary + '\n\n正確請按「確定」送出，要改請按「取消」。')) { btn.disabled = false; btn.textContent = '送出回報'; return; }
   fetch(GAS_URL,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(data)})
-    .then(function(r){ return r.json(); }).then(function(res){ if(!res.ok) throw new Error(res.error||'送出失敗');
+    .then(function(r){ return r.json(); }).then(function(res){ if(!res.ok) throw new Error(res.error||'送出失敗'); try { localStorage.removeItem('reportDraft'); } catch(e){}
     var badge = values['親訪']>=5 ? ' 🌟' : values['親訪']>=4 ? ' ✨' : values['親訪']>=2 ? ' 👍' : '';
     var todayStr = today.getFullYear()+'-'+String(today.getMonth()+1).padStart(2,'0')+'-'+String(today.getDate()).padStart(2,'0');
     var isToday = data.date === todayStr;
